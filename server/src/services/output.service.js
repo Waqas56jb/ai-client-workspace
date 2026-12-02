@@ -120,6 +120,42 @@ async function validateImages({ finalImage, originalImage, imageMeta }) {
  * the immutable file version and makes it the file's current version.
  * Removes uploaded objects if any database write fails.
  */
+/**
+ * A file the AI made in the chat (Word, Excel, PowerPoint, PDF…): stored privately like an upload
+ * (version 1, scoped to the client/job/task, linked to the conversation) so it downloads through
+ * GET /files/:id/download with a short-lived link. Objects uploaded here are listed on
+ * tx.uploadedObjects so a failed transaction removes them.
+ * @returns {Promise<{ fileId: string, name: string, mimeType: string, size: number }>}
+ */
+export async function storeGeneratedFile(tx, { userId, task, conversationId, file }) {
+  const fileId = crypto.randomUUID();
+  const scope = { clientId: task.client_id, jobId: task.job_id, taskId: task.id };
+  const path = buildObjectPath({ kind: 'generated', ...scope, fileId, fileName: file.name });
+  await putObject(path, file.buffer, file.mimeType);
+  if (Array.isArray(tx.uploadedObjects)) tx.uploadedObjects.push(path);
+  const checksum = sha256(file.buffer);
+  const category = file.mimeType.startsWith('image/') ? 'image' : file.mimeType === 'text/csv' ? 'document' : 'document';
+  await filesRepo.insertFile(tx, {
+    id: fileId,
+    ...scope,
+    conversationId,
+    fileName: file.name,
+    originalFileName: file.name,
+    description: `Made by StudioFlow AI (${file.label})`,
+    storagePath: path,
+    mimeType: file.mimeType,
+    size: file.buffer.length,
+    checksum,
+    category,
+    sourceType: 'generated',
+    approvalStatus: 'none',
+    userId,
+  });
+  const fv = await filesRepo.insertFileVersion(tx, { fileId, versionNumber: 1, storagePath: path, fileName: file.name, mimeType: file.mimeType, size: file.buffer.length, checksum, note: 'Made by StudioFlow AI', userId, metadata: { generated: true } });
+  await filesRepo.setCurrentFileVersion(tx, fileId, fv, userId);
+  return { fileId, name: file.name, mimeType: file.mimeType, size: file.buffer.length };
+}
+
 async function storeImageVersion(tx, { userId, scope, fileId, versionNumber, title, finalImage, originalImage, imageMeta, note, createFileRow }) {
   const ext = IMAGE_MIME_EXT[finalImage.mimeType];
   const finalPath = buildObjectPath({ kind: 'versions', ...scope, fileId, versionNumber, fileName: `${title}.${ext}` });

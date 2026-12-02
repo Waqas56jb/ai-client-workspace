@@ -36,7 +36,7 @@ import { safeError } from './execution.service.js';
 const MAX_ROUTER_IMAGES = 6;
 const NO_TEXT_PROMPT = 'The user sent files without a message and the chat does not say what to do with them. Describe them briefly, then ask what they would like done.';
 /** Words that ask for the result as a file (Word / PDF / attachment / download / print). */
-const DOCUMENT_REQUEST = /\b(word|docx?|document|pdf|attachments?|download(?:able)?|print(?:able)?)\b/i;
+const DOCUMENT_REQUEST = /\b(word|docx?|document|pdf|attachments?|download(?:able)?|print(?:able)?|excel|xlsx|spreadsheets?|workbook|powerpoint|pptx|slides?|presentation|deck)\b/i;
 const DOCUMENT_WORDS =/\b(document|doc|docx|file|form|policy|contract|agreement|spreadsheet|sheet|excel|report|presentation|slides?|pdf|attachment|attached|letter|proposal|application)\b/i;
 
 async function loadContext(user, body) {
@@ -175,15 +175,16 @@ export async function handleAssistantMessage(user, body, { idempotencyKey } = {}
   const byNumber = (n) => registry.list.find((e) => e.number === n) || null;
   // A Word file only when one was asked for: in this message or the last few, or this chat already delivers one.
   // ("I need to put a quote together" with pictures is a chat reply; "as an attachment / Word / PDF" is a document.)
-  if (route.deliverAs === 'docx' && prompt) {
+  const asFile = () => route.deliverAs !== 'chat';
+  if (asFile() && prompt) {
     const recent = registry.messages.filter((m) => m.role === 'user').slice(-3).map((m) => m.content || '');
     const asked = [prompt, ...recent].some((t) => DOCUMENT_REQUEST.test(t));
-    const delivered = registry.messages.some((m) => m.role === 'assistant' && m.metadata?.exportAs === 'docx');
+    const delivered = registry.messages.some((m) => m.role === 'assistant' && m.metadata?.exportAs);
     if (!asked && !delivered) route.deliverAs = 'chat';
   }
-  // A Word document is always produced as a complete answer, even if the router labelled it otherwise.
-  if (route.deliverAs === 'docx' && ['write', 'unsupported', 'clarify'].includes(route.action) && (prompt || ctx.files.length || registry.list.length)) route.action = 'answer';
-  const intent = { action: route.action, summary: route.summary, ...(route.deliverAs === 'docx' ? { deliverAs: 'docx' } : {}) };
+  // A file is always produced as a complete answer, even if the router labelled it otherwise.
+  if (asFile() && ['write', 'unsupported', 'clarify'].includes(route.action) && (prompt || ctx.files.length || registry.list.length)) route.action = 'answer';
+  const intent = { action: route.action, summary: route.summary, ...(asFile() ? { deliverAs: route.deliverAs } : {}) };
   // Files for the task: everything added now, plus earlier files of this chat the router picked.
   let contextFileIds = route.useFiles.map((n) => ctx.files.find((f) => f.number === n && !f.pending)?.fileId).filter(Boolean);
   // Safety net: the message talks about a document but no earlier file was picked → use the latest readable ones.
@@ -244,7 +245,7 @@ export async function handleAssistantMessage(user, body, { idempotencyKey } = {}
 
       case 'answer': {
         // A Word document can place the chat's pictures: let the model see the latest ones so it puts each where it belongs.
-        const forDocument = route.deliverAs === 'docx' ? registry.list.slice(-4) : [];
+        const forDocument = asFile() ? registry.list.slice(-4) : [];
         const look = [...new Set([...route.lookAtImages.map(byNumber), ...registry.list.filter((e) => e.pending), ...explicit, ...forDocument].filter(Boolean))].slice(0, 6);
         return startGeneration(
           user,
@@ -257,7 +258,7 @@ export async function handleAssistantMessage(user, body, { idempotencyKey } = {}
             // when nothing was asked, describe the files and ask.
             generationPrompt: prompt || (route.summary ? `(The user sent files without a message.) Task: ${route.summary}` : NO_TEXT_PROMPT),
             mode: 'answer',
-            ...(route.deliverAs === 'docx' ? { exportAs: 'docx' } : {}),
+            ...(asFile() ? { exportAs: route.deliverAs } : {}),
             vision: look.map((e) => refOf(e, 'reference')),
             intent,
           },

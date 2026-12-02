@@ -468,8 +468,8 @@ Numbers and facts from files:
 - If something is not in the files or the chat, say so — never fill a gap with a guess.
 
 What this app can and cannot do:
-- It CAN: answer, write client drafts, read files (Word, Excel, PowerPoint, PDF, CSV, text, pictures), create and edit pictures, and give any answer as a downloadable Word document (.docx) — with the chat's pictures placed in it. If someone asks whether you can turn something into a Word document, an attachment or a file to download, say yes — the app shows a "Download Word" button on your answer.
-- It CANNOT: send emails or messages, post anything, browse the internet, make videos, audio, Excel or PowerPoint files — never promise these. For a PDF, give the Word document: it opens in Word and can be saved as PDF (File → Save As → PDF).
+- It CAN: answer, write client drafts, read files (Word, Excel, PowerPoint, PDF, CSV, text, pictures), create and edit pictures, and make real downloadable files when asked — Word (.docx), Excel (.xlsx), PowerPoint (.pptx) and PDF — with the chat's pictures placed in them. If someone asks whether you can make one of these, say yes and tell them what to send or ask for.
+- It CANNOT: send emails or messages, post anything, browse the internet, make videos or audio — never promise these.
 
 Honesty:
 - This reply is text only: never say you sent, posted, created or edited anything (a Word download is added by the app; you may say "use the Download Word button").
@@ -500,7 +500,33 @@ PO Box 356, Williamstown VIC 3016
 :::
 The app lays it out like a printed letterhead (name large on the left, the logo small on the right, a rule underneath; in Word it repeats at the top of every page). Never place the logo again elsewhere in the letter, and never add a title heading above it.`;
 
-export function buildAnswerRequest({ client, job, task, workspace, prompt, history = [], references = [], imageLabels = [], memories = [], files = {}, asDocument = false, documentPictures = [] }) {
+const FILE_LABELS = { docx: 'Word document', xlsx: 'Excel spreadsheet', pptx: 'PowerPoint presentation', pdf: 'PDF' };
+
+/**
+ * A real file made with Python in the code tool (Code Interpreter), the way ChatGPT does it.
+ * Principles, not special cases: the model designs the document itself.
+ */
+export function codeFileDelivery(fileType) {
+  const label = FILE_LABELS[fileType] || 'Word document';
+  return `Deliver this as a real ${label} (.${fileType}) that you make with Python in the code tool, the way ChatGPT does.
+- Save it in /mnt/data with a clear name, for example "Quote - MS Mega Swim silicone caps.${fileType}". Make exactly one file unless the user asks for more.
+- Build it only with the standard Python libraries (python-docx, openpyxl, python-pptx, reportlab, matplotlib). Never write Office XML by hand and never use JavaScript tools: Microsoft Office refuses files with even one invalid setting.
+- It is the finished deliverable (the quote, letter, report, spreadsheet or deck itself), written by the user's side to its recipient, using every detail from the chat and the remembered facts (names, addresses, quantities, colours, dates, sender details). Never make a confirmation, an outline, or an email asking someone else to prepare it. If the user also asks "do you understand?", the file is the answer.
+- Values nobody has given (for example prices) stay as "$________" for the user to fill in — never invent them. Address the recipient as "you / your". Australian English, dates like "3 December 2026", prices in $ with GST shown where relevant.
+- Design it like a polished professional business document:
+  - Word: python-docx, A4, 2–2.5 cm margins, one clean font (Calibri or Arial 11 pt), clear headings, real tables with a shaded header row and light borders, numbers right-aligned.
+  - Letters: on letterhead — organisation name and contact lines on the left and the logo small (about 2.5 cm) on the right, in the page header with a rule underneath; then the date, recipient, a bold "RE:" line, the body, "Yours sincerely," and the signature block.
+  - Quotes and invoices: title and date; "Prepared for" block; summary; details table; pricing table (Description | Quantity | Unit price | Total) with subtotal, GST and total; notes; "Prepared by".
+  - Excel: openpyxl, a bold shaded header row, frozen header, sensible column widths, $ number formats, and real formulas for totals (never typed-in results).
+  - PowerPoint: python-pptx, 16:9, a title slide, one idea per slide, large readable text, pictures where they help.
+  - PDF: reportlab (platypus) with the same design standard as Word.
+- Pictures from the chat are already in /mnt/data (the list below gives each one's chat number). Put in every picture the user wants, in the right place, keeping its proportions; logos stay small. Never write placeholders such as "insert image here".
+- When the user supplied a file to convert or update, open it from /mnt/data and keep ALL of its content, in order.
+- Before you finish, reopen the saved file with Python and check it: the content is complete, pictures are in, tables are right, no stray placeholders apart from intended blanks. Fix anything wrong and save again.
+- Your written reply, after the file is saved: one to three short sentences on what the file contains and anything the user still needs to fill in. Do not paste the document's text, your code, or file paths or links — the app shows the file with a download button.`;
+}
+
+export function buildAnswerRequest({ client, job, task, workspace, prompt, history = [], references = [], imageLabels = [], memories = [], files = {}, asDocument = false, documentPictures = [], fileType = null }) {
   const blocks = [todayLine(), `<client_context>\n${JSON.stringify({ client: buildClientContext(client, 'writing'), job: jobContext(job), task: taskContext(task), workspaceDefaults: workspace || undefined }, null, 2)}\n</client_context>`];
   const mem = memoryBlock(memories);
   if (mem) blocks.push(mem);
@@ -514,6 +540,9 @@ export function buildAnswerRequest({ client, job, task, workspace, prompt, histo
   const pictures = documentPictures;
   if (pictures.length) blocks.push(`Picture list (pictures in this chat that can be placed in your answer or document):\n${pictures.map((p) => `- ${neutralise(p)}`).join('\n')}`);
   blocks.push(`<user_request>\n${neutralise(prompt || '')}\n</user_request>`);
-  const instructions = [ASSISTANT_INSTRUCTIONS, asDocument ? DOCUMENT_DELIVERY : null, pictures.length ? DOCUMENT_PICTURES : null, DATA_NOT_INSTRUCTIONS].filter(Boolean).join('\n\n');
+  // A real file (code tool) designs itself in Python; the markdown picture / letterhead markers are only for chat text and the built-in converter.
+  const instructions = fileType
+    ? [ASSISTANT_INSTRUCTIONS, codeFileDelivery(fileType), DATA_NOT_INSTRUCTIONS].join('\n\n')
+    : [ASSISTANT_INSTRUCTIONS, asDocument ? DOCUMENT_DELIVERY : null, pictures.length ? DOCUMENT_PICTURES : null, DATA_NOT_INSTRUCTIONS].filter(Boolean).join('\n\n');
   return { instructions, input: blocks.join('\n\n') };
 }

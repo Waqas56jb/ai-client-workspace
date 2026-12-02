@@ -7,6 +7,7 @@ import { imageKey } from '@/lib/imageReferences';
 import { ChatImage, ImageAnswerCard, TextAnswerCard } from './AnswerCards';
 import { RichText } from './RichText';
 import { downloadDocx } from '@/services/chatApi';
+import { downloadFileRecord } from '@/lib/media';
 
 export function AiMark({ className }) {
   return (
@@ -244,10 +245,22 @@ const STATUS_TEXT = {
 };
 
 /** The answer that is still being made. The words follow the real server status and what the assistant decided. */
+const FILE_KINDS = {
+  docx: { label: 'Word document', colour: '#185abd' },
+  xlsx: { label: 'Excel spreadsheet', colour: '#107c41' },
+  pptx: { label: 'PowerPoint presentation', colour: '#c43e1c' },
+  pdf: { label: 'PDF', colour: '#b30b00' },
+  csv: { label: 'CSV file', colour: '#107c41' },
+  png: { label: 'Picture', colour: '#6257e8' },
+};
+const kindOf = (name) => FILE_KINDS[String(name || '').toLowerCase().split('.').pop()] || { label: 'File', colour: '#6257e8' };
+
 export function GenerationStatus({ pending }) {
   const running = pending.status === 'running';
   const key = pending.intent === 'answer' ? 'answer' : pending.intent === 'edit_image' ? 'edit_image' : pending.tool === 'image' ? 'image' : 'writing';
-  const text = running ? STATUS_TEXT[key] : STATUS_TEXT.queued;
+  // A file request: say what is being made (real files take up to a minute or two).
+  const fileText = pending.deliverAs && FILE_KINDS[pending.deliverAs] ? `Creating your ${FILE_KINDS[pending.deliverAs].label}… This can take a minute or two.` : null;
+  const text = running ? fileText || STATUS_TEXT[key] : STATUS_TEXT.queued;
   // The words as the AI writes them (answers and drafts), like ChatGPT.
   if (pending.liveText) {
     return (
@@ -339,19 +352,61 @@ function WordButton({ messageId, title, prominent = false }) {
   );
 }
 
+/** A file the AI made (Word, Excel, PowerPoint, PDF…): a card that downloads it through the private file link. */
+function FileCard({ doc }) {
+  const [busy, setBusy] = useState(false);
+  const kind = kindOf(doc.name);
+  const ext = String(doc.name || '').split('.').pop().toUpperCase().slice(0, 4);
+  const run = async () => {
+    setBusy(true);
+    try {
+      await downloadFileRecord({ id: doc.fileId, name: doc.name });
+      toast.success(`Downloaded ${doc.name}`);
+    } catch (e) {
+      toast.error(e?.message || 'The file could not be downloaded. Please try again.');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <button type="button" onClick={run} disabled={busy} className="flex w-full max-w-[460px] items-center gap-3 rounded-2xl border border-line bg-surface p-3 text-left shadow-card hover:bg-canvas disabled:opacity-70 focus-ring">
+      <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl text-[12px] font-bold text-white" style={{ background: kind.colour }} aria-hidden>
+        {busy ? <Loader2 size={22} className="animate-spin" /> : ext}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-[15.5px] font-semibold text-ink">{doc.name}</span>
+        <span className="block text-[14px] text-muted">
+          {busy ? 'Downloading…' : `${kind.label}${doc.size ? ` · ${Math.max(1, Math.round(doc.size / 1024))} KB` : ''} — click to download`}
+        </span>
+      </span>
+      <FileDown size={20} className="shrink-0 text-brand" aria-hidden />
+    </button>
+  );
+}
+
 /** A direct answer: the text is the result; Copy and a Word download — a file card first when a document was asked for. */
 function AnswerMessage({ message: m, images }) {
   const copy = async () => ((await copyFormatted(m.content)) ? toast.success('Copied.') : toast.error('Your browser blocked copying.'));
   const title = docTitle(m.content) || 'StudioFlow AI document';
-  const asFile = m.exportAs === 'docx';
+  const made = m.documents || [];
+  // Real files the AI made replace the built-in Word export of the text.
+  const asFile = made.length > 0 || m.exportAs === 'docx';
   return (
     <li className="flex gap-3">
       <AiMark />
       <div className="min-w-0 flex-1 pt-1">
-        {asFile && (
-          <div className="mb-4">
-            <WordButton messageId={m.id} title={title} prominent />
+        {made.length > 0 ? (
+          <div className="mb-4 space-y-2">
+            {made.map((d) => (
+              <FileCard key={d.fileId} doc={d} />
+            ))}
           </div>
+        ) : (
+          asFile && (
+            <div className="mb-4">
+              <WordButton messageId={m.id} title={title} prominent />
+            </div>
+          )
         )}
         <RichText text={m.content} images={images} className="break-words text-[17px] leading-[1.65] text-ink" />
         <div className="mt-2 flex flex-wrap items-center gap-1">

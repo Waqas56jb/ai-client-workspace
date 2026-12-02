@@ -26,6 +26,7 @@ import { changeCheck, editStrategy, toPng } from './imageProcessing.js';
 import sharp from 'sharp';
 import { clientMemories, maybeSummarise } from './memory.service.js';
 import { buildImageRegistry, describeImage } from './imageRegistry.js';
+import { DELIVERABLE_TYPES as FILE_EXPORTS, documentsEngine, makeFiles } from './codeFiles.service.js';
 import { endStream, pushText, startStream } from '../../jobs/streamHub.js';
 import {
   WRITING_FORMAT_LABELS,
@@ -103,8 +104,13 @@ async function loadRunContext(tx, run) {
   const memories = tool === 'image' ? [] : await clientMemories(tx, client.id);
   // A Word document may place the chat's pictures ([[Image N]]): the model gets the same numbered list the chat shows.
   // Every chat answer may show them too (a letterhead preview, a mock-up), so the list is given whenever this is an answer.
-  const documentPictures = ro.mode === 'answer' && run.conversation_id ? (await buildImageRegistry(tx, run.conversation_id)).list.map(describeImage) : [];
-  return { ro, tool, task, job, client, instruction, preset, attachments, history, workspace, target, logo, imageInputs, vision, memories, documentPictures };
+  const registryList = ro.mode === 'answer' && run.conversation_id ? (await buildImageRegistry(tx, run.conversation_id)).list : [];
+  const documentPictures = registryList.map(describeImage);
+  // A real file (Code Interpreter): the chat's pictures (this conversation only, read with the user's access) and the client's logo go into the container.
+  const makesFile = ro.mode === 'answer' && FILE_EXPORTS.includes(ro.exportAs) && documentsEngine() === 'code';
+  const documentImages = makesFile ? registryList : [];
+  const clientLogo = makesFile ? await fetchClientLogo(tx, client) : null;
+  return { runId: run.id, ro, tool, task, job, client, instruction, preset, attachments, history, workspace, target, logo, imageInputs, vision, memories, documentPictures, makesFile, documentImages, clientLogo };
 }
 
 // ── Phase 2: model calls ───────────────────────────────────────────────────────
@@ -160,15 +166,70 @@ async function runAnswer(ctx, model) {
   const pictures = await fetchImageInputs(ctx.vision);
   const docs = files.pdfs;
   const labels = pictures.map((p) => p.label || p.name);
-  const { instructions, input } = buildAnswerRequest({ client, job, task, workspace, prompt: ro.prompt, history, references, imageLabels: labels, memories: ctx.memories, files, asDocument: ro.exportAs === 'docx', documentPictures: ctx.documentPictures });
+  const { instructions, input } = buildAnswerRequest({ client, job, task, workspace, prompt: ro.prompt, history, references, imageLabels: labels, memories: ctx.memories, files, asDocument: Boolean(ro.exportAs), documentPictures: ctx.documentPictures });
   const content = [{ type: 'input_text', text: input }];
   for (const p of pictures) {
     const jpg = await sharp(p.buffer).rotate().resize({ width: 1536, height: 1536, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer();
     content.push({ type: 'input_image', image_url: `data:image/jpeg;base64,${jpg.toString('base64')}`, detail: 'auto' });
   }
   for (const d of docs) content.push({ type: 'input_file', filename: d.name, file_data: `data:application/pdf;base64,${d.buffer.toString('base64')}` });
-  const result = await generateText({ model, instructions, input: [{ role: 'user', content }], maxTokens: ro.exportAs === 'docx' ? 16000 : 4000, raw: true, onDelta: ctx.onDelta });
+  const result = await generateText({ model, instructions, input: [{ role: 'user', content }], maxTokens: ro.exportAs ? 16000 : 4000, raw: true, onDelta: ctx.onDelta });
   return { kind: 'answer', outputs: [], answer: result.text, result };
+}
+
+const FILE_NAMES = { docx: 'Word document', xlsx: 'Excel spreadsheet', pptx: 'PowerPoint presentation', pdf: 'PDF' };
+
+/**
+ * A real Word / Excel / PowerPoint / PDF file made in a Code Interpreter container (like ChatGPT).
+ * If no usable file comes back, a Word request falls back to the built-in converter; other types fail honestly.
+ */
+async function runFileAnswer(ctx, model) {
+  const { ro, task, job, client, history, workspace } = ctx;
+  const files = await fetchAttachmentContent(ctx.attachments);
+  const pictures = await fetchImageInputs(ctx.vision);
+  const { instructions, input } = buildAnswerRequest({
+    client, job, task, workspace, prompt: ro.prompt, history, references: files.references,
+    imageLabels: pictures.map((p) => p.label || p.name), memories: ctx.memories, files, documentPictures: ctx.documentPictures, fileType: ro.exportAs,
+  });
+  const content = [{ type: 'input_text', text: input }];
+  for (const p of pictures) {
+    const jpg = await sharp(p.buffer).rotate().resize({ width: 1536, height: 1536, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer();
+    content.push({ type: 'input_image', image_url: `data:image/jpeg;base64,${jpg.toString('base64')}`, detail: 'auto' });
+  }
+  for (const d of files.pdfs) content.push({ type: 'input_file', filename: d.name, file_data: `data:application/pdf;base64,${d.buffer.toString('base64')}` });
+
+  // Pictures of this chat (numbered as the chat shows them) and the client's logo, as real files in the container.
+  const images = [];
+  for (const e of ctx.documentImages.slice(-12)) {
+    try {
+      images.push({ label: e.label, name: e.name || `${e.label}.png`, mimeType: e.mimeType || 'image/png', buffer: await getObject(e.objectPath || e.previewPath) });
+    } catch (err) {
+      logger.warn({ code: err?.code, key: e.key }, 'picture for the file could not be loaded');
+    }
+  }
+  if (ctx.clientLogo) images.push({ label: 'Client logo', name: 'logo.png', mimeType: 'image/png', buffer: await sharp(ctx.clientLogo).png().toBuffer() });
+  // Documents attached to this request (already checked to belong to this client): the originals, so they can be converted or updated.
+  const inputFiles = [];
+  for (const f of ctx.attachments) {
+    if (f.file_category === 'image' || !f.object_path) continue;
+    inputFiles.push({ name: f.file_name, mimeType: f.mime_type, buffer: await getObject(f.object_path) });
+  }
+
+  let made;
+  try {
+    made = await makeFiles({ model, instructions, content, images, files: inputFiles, runId: ctx.runId });
+  } catch (err) {
+    if (ro.exportAs !== 'docx' || err?.code === 'AI_NOT_CONFIGURED') throw err;
+    logger.warn({ runId: ctx.runId, reason: err?.message, status: err?.status }, 'file tool failed; using the built-in Word converter');
+    return runAnswer({ ...ctx, onDelta: undefined }, model);
+  }
+  if (!made.files.length) {
+    logger.warn({ runId: ctx.runId, skipped: made.skipped }, 'file tool returned no usable file');
+    if (ro.exportAs === 'docx') return runAnswer({ ...ctx, onDelta: undefined }, model);
+    throw new AppError('AI_NO_FILE', `The ${FILE_NAMES[ro.exportAs] || 'file'} could not be made this time. Please try again.`, 502);
+  }
+  const answer = made.text || `Here is your ${FILE_NAMES[ro.exportAs] || 'file'}.`;
+  return { kind: 'answer', outputs: [], answer, documents: made.files, result: { text: answer, usage: made.usage, providerRequestId: made.providerRequestId } };
 }
 
 function versionText(v) {
@@ -450,7 +511,7 @@ export async function executeRun(runId, userId) {
       startStream(runId);
       ctx.onDelta = (d) => pushText(runId, d);
     }
-    const gen = ctx.tool === 'image' ? await runImage(ctx, model) : ctx.ro.mode === 'answer' ? await runAnswer(ctx, model) : await runText(ctx, model);
+    const gen = ctx.tool === 'image' ? await runImage(ctx, model) : ctx.ro.mode === 'answer' ? await (ctx.makesFile ? runFileAnswer(ctx, model) : runAnswer(ctx, model)) : await runText(ctx, model);
     // Storage objects uploaded during persistence are removed if the transaction fails.
     const uploaded = [];
     try {
@@ -472,12 +533,19 @@ export async function executeRun(runId, userId) {
 /** A direct answer: an assistant message with the text (no saved draft). */
 async function persistAnswer(tx, run, ctx, gen, model, startedAt) {
   const { tool, task, client } = ctx;
+  // Real files (Code Interpreter) are stored like uploads and listed on the message; otherwise a file request
+  // is the built-in Word export of the answer text.
+  const documents = [];
+  for (const file of gen.documents || []) {
+    documents.push(await outputService.storeGeneratedFile(tx, { userId: run.created_by, task, conversationId: run.conversation_id, file }));
+  }
+  const exportAs = documents.length ? ctx.ro.exportAs : ctx.ro.exportAs ? 'docx' : null;
   const message = await insertMessage(tx, {
     conversationId: run.conversation_id,
     role: 'assistant',
     content: gen.answer,
     messageType: 'response',
-    metadata: { tool, outputIds: [], generationId: run.id, intent: 'answer', ...(ctx.ro.exportAs === 'docx' ? { exportAs: 'docx' } : {}), requestMeta: { tool: 'assistant', model, requestId: run.id, simulated: false } },
+    metadata: { tool, outputIds: [], generationId: run.id, intent: 'answer', ...(exportAs ? { exportAs } : {}), ...(documents.length ? { documents } : {}), requestMeta: { tool: 'assistant', model, requestId: run.id, simulated: false } },
     userId: null,
   });
   const ok = await runsRepo.markSucceeded(tx, run.id, {

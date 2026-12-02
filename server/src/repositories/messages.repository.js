@@ -54,8 +54,12 @@ export function toMessageDto(row) {
     versionIds: Array.isArray(meta.versionIds) ? meta.versionIds : [],
     editedFromId: meta.replacesMessageId ?? null,
     memoryUpdates: meta.memoryUpdates ?? null,
-    // 'docx' → the chat offers this answer as a downloadable Word file (GET /exports/docx)
+    // 'docx' → the chat offers this answer as a downloadable Word file (GET /exports/docx);
+    // with `documents`, real files the AI made (xlsx / pptx / pdf / docx) that download through GET /files/:id/download
     exportAs: meta.exportAs ?? null,
+    documents: Array.isArray(meta.documents) ? meta.documents.map(({ fileId, name, mimeType, size }) => ({ fileId, name, mimeType, size })) : [],
+    // what the user asked to receive (a file type) — shown while the AI works
+    deliverAs: (typeof meta.intent === 'object' && meta.intent?.deliverAs) || null,
     // what the assistant decided for this message (answer | write | generate_image | edit_image | clarify | unsupported)
     intent: (typeof meta.intent === 'string' ? meta.intent : meta.intent?.action) ?? null,
     options: meta.options ?? null,
