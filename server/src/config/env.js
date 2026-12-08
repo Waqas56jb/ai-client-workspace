@@ -51,6 +51,8 @@ const schema = z.object({
   // OpenAI Code Interpreter container (like ChatGPT); 'markdown' = the built-in markdown → Word converter only.
   AI_DOCUMENTS_ENGINE: z.enum(['code', 'markdown']).default('code'),
   AI_DOCUMENTS_TIMEOUT_MS: z.coerce.number().int().min(30000).max(900000).default(420000),
+  // Chat answers may search the web and open links (OpenAI web_search tool), like ChatGPT. 'off' disables it.
+  AI_WEB_SEARCH: z.enum(['on', 'off']).default('on'),
 
   MAX_UPLOAD_SIZE_MB: z.coerce.number().min(1).max(50).default(15),
   RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).default(60000),
@@ -94,7 +96,7 @@ export const env = process.env.NODE_ENV === 'test' && !process.env.SUPABASE_URL
       SUPABASE_URL: 'http://supabase.test', SUPABASE_ANON_KEY: 'test-anon-key-xxxxxxxxxxxx', SUPABASE_SERVICE_ROLE_KEY: 'test-service-key-xxxxxxxxx',
       STORAGE_BUCKET: 'ai-workspace-files', OPENAI_API_KEY: 'test', OPENAI_TEXT_MODEL: 'gpt-5.4-mini',
       OPENAI_IMAGE_MODEL: 'gpt-image-2', OPENAI_IMAGE_EDIT_MODEL: 'gpt-image-2', OPENAI_TIMEOUT_MS: 10000,
-      AI_DOCUMENTS_ENGINE: 'markdown', AI_DOCUMENTS_TIMEOUT_MS: 60000,
+      AI_DOCUMENTS_ENGINE: 'markdown', AI_DOCUMENTS_TIMEOUT_MS: 60000, AI_WEB_SEARCH: 'off',
       MAX_UPLOAD_SIZE_MB: 5, RATE_LIMIT_WINDOW_MS: 60000, RATE_LIMIT_MAX_REQUESTS: 1000, AI_RATE_LIMIT_MAX_REQUESTS: 5,
       AI_MAX_CONCURRENT_PER_USER: 2, IMAGE_MAX_DIMENSION_PX: 4096, SIGNED_URL_TTL_SECONDS: 300, LOG_LEVEL: 'silent',
       DATABASE_POOL_MAX: 1, DATABASE_SSL: false,

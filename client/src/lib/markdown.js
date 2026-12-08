@@ -89,13 +89,15 @@ export function parseBlocks(text) {
 /** Splits a line into text / bold / italic / code pieces. */
 export function parseInline(text) {
   const parts = [];
-  const re = /(\*\*[^*\n]+?\*\*|__[^_\n]+?__|`[^`\n]+`|(?<![*\w])\*(?!\s)[^*\n]+?(?<!\s)\*(?![*\w])|(?<![_\w])_(?!\s)[^_\n]+?(?<!\s)_(?![_\w]))/g;
+  const re = /(\[[^\]\n]+\]\(https?:\/\/[^)\s]+\)|\*\*[^*\n]+?\*\*|__[^_\n]+?__|`[^`\n]+`|(?<![*\w])\*(?!\s)[^*\n]+?(?<!\s)\*(?![*\w])|(?<![_\w])_(?!\s)[^_\n]+?(?<!\s)_(?![_\w]))/g;
   let last = 0;
   let m;
   while ((m = re.exec(text))) {
     if (m.index > last) parts.push({ type: 'text', text: text.slice(last, m.index) });
     const t = m[0];
-    if (t.startsWith('**') || t.startsWith('__')) parts.push({ type: 'bold', text: t.slice(2, -2) });
+    const link = t.match(/^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/);
+    if (link) parts.push({ type: 'link', text: link[1].replace(/\*\*/g, ''), href: link[2] });
+    else if (t.startsWith('**') || t.startsWith('__')) parts.push({ type: 'bold', text: t.slice(2, -2) });
     else if (t.startsWith('`')) parts.push({ type: 'code', text: t.slice(1, -1) });
     else parts.push({ type: 'italic', text: t.slice(1, -1) });
     last = m.index + t.length;
@@ -108,12 +110,22 @@ const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
 
 const inlineHtml = (text) =>
   parseInline(text)
-    .map((p) => (p.type === 'bold' ? `<strong>${esc(p.text)}</strong>` : p.type === 'italic' ? `<em>${esc(p.text)}</em>` : p.type === 'code' ? `<code>${esc(p.text)}</code>` : esc(p.text)))
+    .map((p) =>
+      p.type === 'link'
+        ? `<a href="${esc(p.href)}">${esc(p.text)}</a>`
+        : p.type === 'bold'
+          ? `<strong>${esc(p.text)}</strong>`
+          : p.type === 'italic'
+            ? `<em>${esc(p.text)}</em>`
+            : p.type === 'code'
+              ? `<code>${esc(p.text)}</code>`
+              : esc(p.text),
+    )
     .join('');
 
 const inlinePlain = (text) =>
   parseInline(text)
-    .map((p) => p.text)
+    .map((p) => (p.type === 'link' ? `${p.text} (${p.href})` : p.text))
     .join('');
 
 const FONT = 'font-family:Arial,Helvetica,sans-serif;font-size:11pt;line-height:1.5;color:#1f2937;';

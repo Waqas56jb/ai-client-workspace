@@ -16,9 +16,9 @@ export function maxOutputTokens(instruction) {
  * Verified against openai@7 types: ResponseCreateParams { model, instructions,
  * input, max_output_tokens, store } → Response { id, output_text, usage, model }.
  */
-export async function generateText({ model, instructions, input, maxTokens, raw = false, onDelta = null }) {
+export async function generateText({ model, instructions, input, maxTokens, raw = false, onDelta = null, tools = null }) {
   const client = getOpenAI();
-  const params = { model, instructions, input, max_output_tokens: maxTokens, store: false };
+  const params = { model, instructions, input, max_output_tokens: maxTokens, store: false, ...(tools?.length ? { tools } : {}) };
   // With onDelta the answer is streamed (stream: true) and every text piece is passed on as it arrives.
   const response = onDelta ? await streamed(client, params, onDelta) : await client.responses.create(params);
   // A response cut off by max_output_tokens (or a content filter) is not a usable draft.
@@ -33,12 +33,36 @@ export async function generateText({ model, instructions, input, maxTokens, raw 
   const u = response.usage || {};
   return {
     text,
+    // Web pages the answer used (web_search): [{ url, title }], each once, in order.
+    sources: webSources(response),
     model: response.model || model,
     providerResponseId: response.id || null,
     providerRequestId: response._request_id || null,
     status: response.status || null,
     usage: { inputTokens: u.input_tokens ?? null, outputTokens: u.output_tokens ?? null, totalTokens: u.total_tokens ?? null },
   };
+}
+
+/** Removes the "utm_source=openai" tag web search adds to every link (in a URL or anywhere in a text). */
+export function stripTracking(s) {
+  return String(s || '')
+    .replace(/\?utm_source=openai&/g, '?')
+    .replace(/[?&]utm_source=openai(?=[#)\s"'\]]|$)/g, '');
+}
+
+/** The url_citation annotations of a response (web search), deduplicated, http(s) only. */
+export function webSources(response) {
+  const out = [];
+  for (const item of response?.output || []) {
+    for (const part of item.content || []) {
+      for (const a of part.annotations || []) {
+        if (a.type !== 'url_citation' || !/^https?:\/\//i.test(a.url || '')) continue;
+        const url = stripTracking(a.url);
+        if (!out.some((s) => s.url === url)) out.push({ url, title: String(a.title || '').trim() || new URL(url).hostname });
+      }
+    }
+  }
+  return out.slice(0, 8);
 }
 
 /**

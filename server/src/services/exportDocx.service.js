@@ -221,7 +221,8 @@ export function markdownToDocxBlocks(markdown, images = new Map()) {
  * @returns {Promise<Buffer>} the .docx bytes
  */
 export async function buildDocx({ title, text, images = new Map() }) {
-  const { letterhead, body } = splitLetterhead(text);
+  // Web links ("[ANCAP](https://…)") read as "ANCAP (https://…)" in Word.
+  const { letterhead, body } = splitLetterhead(String(text || '').replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g, '$1 ($2)'));
   const section = { children: markdownToDocxBlocks(body, images) };
   if (letterhead) {
     section.headers = { default: new Header({ children: letterheadBlocks(letterhead, images) }) };

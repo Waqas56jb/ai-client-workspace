@@ -3,6 +3,7 @@ import { getDatabase } from '../../config/db.js';
 import { ACTIVITY, DB_TO_TOOL } from '../../constants/domain.js';
 import { AppError, fromDatabaseError } from '../../utils/errors.js';
 import { logger } from '../../utils/logger.js';
+import { env } from '../../config/env.js';
 import { logActivity } from '../../repositories/activity.repository.js';
 import * as runsRepo from '../../repositories/generationRuns.repository.js';
 import { insertMessage } from '../../repositories/messages.repository.js';
@@ -20,7 +21,7 @@ import {
   loadTaskScope,
 } from './context.service.js';
 import { buildAnswerRequest, buildImageEditPrompt, buildImagePrompt, buildTextRequest } from './prompt.builder.js';
-import { generateText, maxOutputTokens } from './text.service.js';
+import { generateText, maxOutputTokens, stripTracking } from './text.service.js';
 import { processGeneratedImage, requestImages } from './image.service.js';
 import { changeCheck, editStrategy, toPng } from './imageProcessing.js';
 import sharp from 'sharp';
@@ -173,8 +174,26 @@ async function runAnswer(ctx, model) {
     content.push({ type: 'input_image', image_url: `data:image/jpeg;base64,${jpg.toString('base64')}`, detail: 'auto' });
   }
   for (const d of docs) content.push({ type: 'input_file', filename: d.name, file_data: `data:application/pdf;base64,${d.buffer.toString('base64')}` });
-  const result = await generateText({ model, instructions, input: [{ role: 'user', content }], maxTokens: ro.exportAs ? 16000 : 4000, raw: true, onDelta: ctx.onDelta });
-  return { kind: 'answer', outputs: [], answer: result.text, result };
+  // Like ChatGPT: the model may search the web and open links the user gives when the answer needs current or online facts.
+  const tools = webSearchOn() ? [{ type: 'web_search' }] : null;
+  const result = await generateText({ model, instructions, input: [{ role: 'user', content }], maxTokens: ro.exportAs ? 16000 : 6000, raw: true, onDelta: ctx.onDelta, tools });
+  return { kind: 'answer', outputs: [], answer: withSources(result.text, result.sources), result };
+}
+
+let webSearchOverride = null;
+/** Tests switch web search on or off; production follows AI_WEB_SEARCH. */
+export function setWebSearch(value) {
+  webSearchOverride = value;
+}
+const webSearchOn = () => (webSearchOverride ?? env.AI_WEB_SEARCH) === 'on';
+
+/** Web pages the answer relied on, listed under it unless the text already links them. */
+export function withSources(answer, sources = []) {
+  const text = stripTracking(answer);
+  const missing = sources.filter((s) => !text.includes(s.url));
+  if (!missing.length) return text;
+  const clean = (t) => t.replace(/[[\]]/g, '').slice(0, 120);
+  return `${text}\n\n**Sources**\n${missing.map((s) => `- [${clean(s.title)}](${s.url})`).join('\n')}`;
 }
 
 const FILE_NAMES = { docx: 'Word document', xlsx: 'Excel spreadsheet', pptx: 'PowerPoint presentation', pdf: 'PDF' };

@@ -13,6 +13,13 @@ function inline(text, keyBase) {
     const key = `${keyBase}-${i}`;
     if (p.type === 'bold') return <strong key={key} className="font-semibold text-ink">{p.text}</strong>;
     if (p.type === 'italic') return <em key={key}>{p.text}</em>;
+    if (p.type === 'link') {
+      return (
+        <a key={key} href={p.href} target="_blank" rel="noopener noreferrer nofollow" className="font-medium text-brand underline decoration-brand/40 underline-offset-2 hover:decoration-brand">
+          {p.text}
+        </a>
+      );
+    }
     if (p.type === 'code') return <code key={key} className="rounded bg-canvas px-1.5 py-0.5 font-mono text-[0.9em]">{p.text}</code>;
     return <Fragment key={key}>{p.text}</Fragment>;
   });

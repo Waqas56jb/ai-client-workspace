@@ -11,6 +11,7 @@ export function markdownToPlain(text = '') {
     .map((l) =>
       l
         .replace(/\[\[\s*(Image\s+\d{1,3})\s*\]\]/gi, '[$1]')
+        .replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g, '$1 ($2)')
         .replace(/^\s*#{1,6}\s+/, '')
         .replace(/^(\s*)[-*]\s+/, '$1• ')
         .replace(/^\s*\|(.*)\|\s*$/, (_, row) => row.split('|').map((c) => c.trim()).join('\t'))
